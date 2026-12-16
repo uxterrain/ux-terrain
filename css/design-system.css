@@ -793,6 +793,11 @@ html.is-agent-open .hero-orbit .orbit-expand {
   animation: orbit-ccw 48s linear infinite;
 }
 
+.hero-orbit-profile .orbit-cw,
+.hero-orbit-profile .orbit-ccw {
+  animation: none;
+}
+
 @keyframes orbit-cw {
   from {
     transform: rotate(0deg);

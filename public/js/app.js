@@ -590,118 +590,112 @@
     });
   }
 
-  function initHeroOrbitPulse() {
+  function initHeroOrbit() {
     const orbit = document.querySelector(".hero-orbit");
     if (!orbit) return;
 
     const paths = Array.prototype.slice.call(orbit.querySelectorAll("path"));
     if (!paths.length) return;
 
-    runOrbit(orbit, paths);
+    initOrbitProfile(orbit, paths);
   }
 
-  function runOrbit(orbit, paths) {
-
-    const BASE = [255, 175, 52];
-    const ACCENTS = [
-      [194, 65, 12],
-      [47, 95, 163],
-      [122, 62, 158],
-    ];
-    let pulsing = 0;
-    let pulseGen = 0;
-
-    function resetStrokes() {
-      pulseGen += 1;
-      pulsing = 0;
-      paths.forEach(function (path) {
-        path.removeAttribute("stroke");
-        path.removeAttribute("data-orbit-pulse");
-      });
-    }
-
-    orbit.osloListen = resetStrokes;
-
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-
-    function easeInOut(t) {
-      return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
-    }
-
-    function mix(a, b, t) {
-      return [
-        Math.round(a[0] + (b[0] - a[0]) * t),
-        Math.round(a[1] + (b[1] - a[1]) * t),
-        Math.round(a[2] + (b[2] - a[2]) * t),
-      ];
-    }
-
-    function toStroke(rgb) {
-      return "rgb(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ")";
-    }
-
-    function tweenStroke(path, from, to, duration) {
-      return new Promise(function (resolve) {
-        const start = performance.now();
-        const gen = pulseGen;
-        function frame(now) {
-          if (gen !== pulseGen) {
-            resolve();
-            return;
-          }
-          const t = Math.min(1, (now - start) / duration);
-          path.setAttribute("stroke", toStroke(mix(from, to, easeInOut(t))));
-          if (t < 1) {
-            window.requestAnimationFrame(frame);
-          } else {
-            resolve();
-          }
-        }
-        window.requestAnimationFrame(frame);
-      });
-    }
-
-    function pulseOne() {
-      if (document.documentElement.classList.contains("is-agent-open")) return;
-      if (pulsing > 1) return;
-      const path = paths[Math.floor(Math.random() * paths.length)];
-      if (path.dataset.orbitPulse === "1") return;
-
-      path.dataset.orbitPulse = "1";
-      path.setAttribute("stroke-width", "0.3");
-      pulsing += 1;
-      const accent = ACCENTS[Math.floor(Math.random() * ACCENTS.length)];
-      const up = 900 + Math.round(Math.random() * 500);
-      const down = 1100 + Math.round(Math.random() * 600);
-      const gen = pulseGen;
-
-      tweenStroke(path, BASE, accent, up)
-        .then(function () {
-          if (gen !== pulseGen) return;
-          return tweenStroke(path, accent, BASE, down);
-        })
-        .then(function () {
-          if (gen !== pulseGen) return;
-          path.removeAttribute("stroke");
-          path.removeAttribute("data-orbit-pulse");
-          pulsing = Math.max(0, pulsing - 1);
-        });
-    }
-
-    function loop() {
-      pulseOne();
-      if (Math.random() < 0.12) {
-        window.setTimeout(pulseOne, 450 + Math.random() * 650);
-      }
-      window.setTimeout(loop, 2800 + Math.random() * 3400);
-    }
-
-    paths.forEach(function (path) {
-      path.setAttribute("stroke-width", "0.3");
-      path.removeAttribute("stroke");
+  // Project the existing contours into a tapered stack, then restore their
+  // expanded triangular contours when a guide opens. Keep one clock across interruptions.
+  function initOrbitProfile(orbit, paths) {
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
+    if (reduced.matches) return;
+    const count = 72;
+    const rings = paths.map(function (path, index) {
+      const length = path.getTotalLength();
+      return { path, original: path.getAttribute("d"), index,
+        direction: path.closest(".orbit-ccw") ? -1 : 1,
+        points: Array.from({ length: count }, function (_, i) {
+          const point = path.getPointAtLength(length * i / count);
+          return [point.x, point.y];
+        }) };
     });
-
-    window.setTimeout(loop, 1600 + Math.random() * 1200);
+    orbit.classList.add("hero-orbit-profile");
+    const turnDuration = 12000;
+    let turnTime = 0;
+    let spinTime = 0;
+    let guideBlend = 0;
+    let previous = performance.now();
+    let lastPaint = 0;
+    let phase = 0;
+    const root = document.documentElement;
+    function frame(now) {
+      const elapsed = Math.min(now - previous, 64);
+      previous = now;
+      const open = root.classList.contains("is-agent-open") || root.classList.contains("is-eda-open");
+      // Complete one turn, then keep the face-on layers counter-rotating.
+      // Freeze the turn for a guide; blend its orientation without resetting it.
+      if (!document.hidden) {
+        spinTime += elapsed;
+        if (!open) turnTime = Math.min(turnDuration, turnTime + elapsed);
+      }
+      guideBlend += ((open ? 1 : 0) - guideBlend) * (1 - Math.exp(-elapsed / 850));
+      const progress = turnTime / turnDuration;
+      const eased = progress * progress * (3 - 2 * progress);
+      const yaw = Math.PI * 2 * eased;
+      const yawCos = Math.cos(yaw), yawSin = Math.sin(yaw);
+      const profileAmount = yawSin * yawSin;
+      if (!document.hidden && now - lastPaint >= 32) {
+        phase += document.hidden ? 0 : Math.min(now - lastPaint, 64) * 0.000018;
+        lastPaint = now;
+        rings.forEach(function (ring) {
+          const depth = ring.index / Math.max(1, rings.length - 1);
+          // Stable, incommensurate phases give each contour its own orbit.
+          // Slow waves break the cone without introducing frame-to-frame jitter.
+          const seed = ring.index * 2.399963;
+          const drift = phase * 0.8;
+          const radius = (28 + 204 * depth) * (1 + 0.15 * Math.sin(seed + drift));
+          const tilt = 0.34 + 0.14 * Math.sin(seed * 0.73 - drift);
+          const centerX = 158 + 275 * depth + 30 * Math.sin(seed * 1.17 + drift);
+          const centerY = 302.5 - 30 * depth + 27 * Math.cos(seed * 0.91 - drift);
+          const lean = 0.28 * Math.sin(seed * 0.67 + drift * 0.7);
+          const period = ring.direction === 1 ? 36000 : 48000;
+          const angle = spinTime / period * Math.PI * 2 * ring.direction;
+          const cos = Math.cos(angle), sin = Math.sin(angle);
+          const d = ring.points.map(function (point, i) {
+            const x = point[0] - 300.5, y = point[1] - 302.5;
+            const faceX = 300.5 + x * cos - y * sin;
+            const faceY = 302.5 + x * sin + y * cos;
+            const theta = i / count * Math.PI * 2;
+            const warp = 1 + 0.095 * Math.sin(3 * theta + seed + drift)
+              + 0.055 * Math.cos(2 * theta - seed * 0.6 - drift);
+            const localX = Math.cos(theta) * radius * tilt * warp;
+            const localY = Math.sin(theta) * radius * warp;
+            const sideX = centerX + localX * Math.cos(lean) - localY * Math.sin(lean);
+            const sideY = centerY + localX * Math.sin(lean) + localY * Math.cos(lean);
+            const turnedX = 300.5 + (faceX - 300.5) * yawCos + (sideX - 300.5) * yawSin;
+            const turnedY = faceY + (sideY - faceY) * profileAmount;
+            // Only grow out from the existing chaotic contour. Each layer turns
+            // independently so the rounded triangle never becomes a rigid stack.
+            const polar = Math.atan2(faceY - 302.5, faceX - 300.5);
+            const triangleTurn = angle * 0.3 + 0.07 * Math.sin(seed);
+            const growth = 1.14 + 0.14 * Math.cos(3 * (polar + Math.PI / 2 - triangleTurn));
+            const guideX = 300.5 + (faceX - 300.5) * growth + 7 * Math.sin(seed + drift);
+            const guideY = 302.5 + (faceY - 302.5) * growth + 7 * Math.cos(seed - drift);
+            const drawX = turnedX + (guideX - turnedX) * guideBlend;
+            const drawY = turnedY + (guideY - turnedY) * guideBlend;
+            return (i ? "L" : "M") + drawX.toFixed(2) + " " + drawY.toFixed(2);
+          }).join("") + "Z";
+          ring.path.setAttribute("d", d);
+        });
+      }
+      if (reduced.matches) {
+        rings.forEach(function (ring) {
+          ring.path.setAttribute("d", ring.original);
+          ring.path.removeAttribute("stroke");
+          ring.path.removeAttribute("stroke-opacity");
+        });
+        orbit.classList.remove("hero-orbit-profile");
+        return;
+      }
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
   }
 
   document.addEventListener("DOMContentLoaded", function () {
@@ -711,6 +705,6 @@
     initGlassChrome();
     initSiteColumnScroll();
     initContactMail();
-    initHeroOrbitPulse();
+    initHeroOrbit();
   });
 })();
